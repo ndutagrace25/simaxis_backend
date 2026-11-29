@@ -35,3 +35,17 @@ export const requireDirector = (req: any, res: any, next: any) => {
   }
   next();
 };
+
+// Admin dashboard staff (directors and system users), not landlords/tenants.
+const STAFF_ROLES = ["Super Admin", "System User"];
+
+// Must run after verifyToken and attachCurrentUser.
+export const requireStaff = (req: any, res: any, next: any) => {
+  if (!req.currentUser || !STAFF_ROLES.includes(req.currentUser.role)) {
+    return res.status(httpStatus.FORBIDDEN).json({
+      statusCode: httpStatus.FORBIDDEN,
+      message: "Only admin staff can access this",
+    });
+  }
+  next();
+};

@@ -4,10 +4,9 @@ import meterQueries from "../queries/meter";
 import websiteTokenChecksQueries from "../queries/website_token_checks";
 import { Request, Response } from "express";
 import { cleanPhone } from "../utils";
-import axios from "axios";
 import moment from "moment";
 import logging from "npmlog";
-const sms_config = require("../config/config").sms;
+import { sendTokenSms } from "../utils/tokenSms";
 
 // Meter numbers are the only factor for this public lookup, so it is
 // restricted to exactly 11 digits and rate-limited per IP
@@ -125,13 +124,26 @@ const sendTokensManually = async (req: Request, res: Response) => {
         : "N/A";
 
     //send sms
-    await axios.post(`${sms_config?.baseUrlOtp}`, {
-      apikey: sms_config?.apikey,
-      partnerID: sms_config?.partnerID,
+    const smsLog = await sendTokenSms({
+      source: "manual_resend",
+      route: "otp",
       mobile: `${cleanedPhone}`,
+      meter_id: meterToken.meter_id,
+      meter_number,
+      token,
       message: `Mtr: ${meter_number}\nToken: ${token}\nDate: ${formattedDate}\nUnits: ${units}\nAmt: ${amount}`,
-      shortcode: "SI-MAXIS",
     });
+
+    if (smsLog?.status !== "sent") {
+      return res.status(httpStatus.BAD_GATEWAY).json({
+        statusCode: httpStatus.BAD_GATEWAY,
+        message: `SMS provider did not accept the message${
+          smsLog?.response_description
+            ? ` (${smsLog.response_description})`
+            : ""
+        }. It will be retried automatically.`,
+      });
+    }
 
     return res.status(httpStatus.OK).json({
       statusCode: httpStatus.OK,

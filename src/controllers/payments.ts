@@ -13,6 +13,7 @@ import { cleanPhone } from "../utils";
 import { validationResult } from "express-validator";
 import cron from "node-cron";
 import logging from "npmlog";
+import { sendTokenSms } from "../utils/tokenSms";
 
 const stron_config = require("../config/config").stron;
 const sms_config = require("../config/config").sms;
@@ -179,16 +180,21 @@ const paymentCallback = async (req: Request, res: Response) => {
           await tokensQueries.create(tokenData);
 
           // send sms
-          await axios.post(`${sms_config?.baseUrl}`, {
-            apikey: sms_config?.apikey,
-            partnerID: sms_config?.partnerID,
+          await sendTokenSms({
+            source: "stk_callback",
+            route: "sms",
             mobile: `+${phone_number?.Value}`,
+            // @ts-ignore
+            meter_id,
+            // @ts-ignore
+            meter_number,
+            payment_code: mpesaCode?.Value,
+            token: token?.Token,
             message: `Mtr: ${meter_number}\nToken: ${
               token?.Token
             }\nDate: ${moment(new Date()).format("YYYYMMDD HH:mm")}\nUnits: ${
               token?.Total_unit
             }\nAmt: ${amount?.Value}`,
-            shortcode: "SI-MAXIS",
           });
         }
       }
@@ -358,17 +364,21 @@ const mpesaConfirmation = async (req: Request, res: Response) => {
             await tokensQueries.create(tokenData);
 
             // send sms
-            await axios.post(`${sms_config?.baseUrlOtp}`, {
-              apikey: sms_config?.apikey,
-              partnerID: sms_config?.partnerID,
+            // Safaricom sends a hashed MSISDN here; sendTokenSms matches it
+            // against known numbers for this meter, or lets Advanta resolve it.
+            await sendTokenSms({
+              source: "c2b_confirmation",
+              route: "otp",
               mobile: `${req.body.MSISDN}`,
+              meter_id: meter?.id ? String(meter.id) : null,
+              meter_number: String(meter?.serial_number ?? ""),
+              payment_code: req.body.TransID,
+              token: token?.Token,
               message: `Mtr: ${meter?.serial_number}\nToken: ${
                 token?.Token
               }\nDate: ${moment(new Date()).format(
                 "YYYY/MM/D HH:mm"
               )}\nUnits: ${token?.Total_unit}\nAmt: ${req.body.TransAmount}`,
-              shortcode: "SI-MAXIS",
-              hashed: true,
             });
             console.log("CONFIRMATION SUCCESSFUL");
 
@@ -537,16 +547,19 @@ const manualPayment = async (req: Request, res: Response) => {
         await tokensQueries.create(tokenData);
 
         // send sms
-        await axios.post(`${sms_config?.baseUrl}`, {
-          apikey: sms_config?.apikey,
-          partnerID: sms_config?.partnerID,
+        await sendTokenSms({
+          source: "manual_payment",
+          route: "sms",
           mobile: phone,
+          meter_id: meter?.id ? String(meter.id) : null,
+          meter_number: String(meter?.serial_number ?? ""),
+          payment_code,
+          token: token?.Token,
           message: `Mtr: ${meter?.serial_number}\nToken: ${
             token?.Token
           }\nDate: ${moment(new Date()).format("YYYY/MM/D HH:mm")}\nUnits: ${
             token?.Total_unit
           }\nAmt: ${amount}`,
-          shortcode: "SI-MAXIS",
         });
       }
       return res.status(httpStatus.OK).json({

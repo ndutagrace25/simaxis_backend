@@ -1,6 +1,7 @@
 import express, { Application, NextFunction, Request, Response } from "express";
 import logging from "npmlog";
 import { sequelize } from "./models";
+import { startSmsRetryJob } from "./utils/tokenSms";
 import dotenv from "dotenv";
 // @ts-ignore
 import cors from "cors";
@@ -47,6 +48,7 @@ import {
   meter_tokens,
   meter_types,
   payments,
+  sms_logs,
   tenant,
   user,
   website_token_checks,
@@ -61,6 +63,7 @@ app.use("/landlord", landlord);
 app.use("/meter", meter);
 app.use("/meter_types", meter_types);
 app.use("/payments", payments);
+app.use("/sms-logs", sms_logs);
 app.use("/tenant", tenant);
 app.use("/tokens", meter_tokens);
 app.use("/user", user);
@@ -70,6 +73,7 @@ sequelize
   .sync()
   .then(() => {
     logging.info("DB connected successfully", "");
+    startSmsRetryJob();
   })
   .catch((err) => {
     console.error("Unable to connect to the database:", err);
