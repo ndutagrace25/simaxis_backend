@@ -1,10 +1,17 @@
 import httpStatus from "http-status";
 import { Request, Response } from "express";
 import smsLogsQueries from "../queries/sms_logs";
-import { retrySmsNow, SmsRetryError } from "../utils/tokenSms";
+import crypto from "crypto";
+import logging from "npmlog";
+import {
+  applyDeliveryReport,
+  retrySmsNow,
+  SmsRetryError,
+} from "../utils/tokenSms";
 
 const readFilters = (req: Request) => ({
   status: req.query.status ? String(req.query.status) : undefined,
+  delivery: req.query.delivery ? String(req.query.delivery) : undefined,
   search: req.query.search ? String(req.query.search).trim() : undefined,
   startDate: req.query.start_date ? String(req.query.start_date) : undefined,
   endDate: req.query.end_date ? String(req.query.end_date) : undefined,
@@ -69,7 +76,47 @@ const retrySms = async (req: Request, res: Response) => {
   }
 };
 
+const tokensMatch = (given: string, expected: string) => {
+  const a = Buffer.from(given);
+  const b = Buffer.from(expected);
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+};
+
+/**
+ * Advanta delivery report callback (set in the Advanta portal as
+ * https://<backend>/sms-logs/dlr-callback?token=<SMS_DLR_CALLBACK_TOKEN>).
+ * Advanta doesn't sign callbacks, so the secret token in the URL is what
+ * stops anyone else from writing delivery statuses.
+ * Payload: {"description","messageid","timeTaken","timestamp"}
+ */
+const deliveryReportCallback = async (req: Request, res: Response) => {
+  const expected = process.env.SMS_DLR_CALLBACK_TOKEN;
+  const given = String(req.query.token || "");
+  if (!expected || !given || !tokensMatch(given, expected)) {
+    return res.sendStatus(httpStatus.NOT_FOUND);
+  }
+
+  const body = { ...(req.query || {}), ...(req.body || {}) } as any;
+  const messageId = body.messageid ?? body.messageID ?? body["message-id"];
+  const description = body.description ?? body["delivery-description"];
+
+  try {
+    if (messageId && description) {
+      await applyDeliveryReport(String(messageId), {
+        description: String(description),
+        time: body.timestamp ?? body["delivery-time"] ?? null,
+        tat: body.timeTaken ?? body["delivery-tat"] ?? null,
+      });
+    }
+  } catch (error: any) {
+    logging.error("DLR callback error", error?.message);
+  }
+  // Always acknowledge so Advanta doesn't keep resending.
+  return res.status(httpStatus.OK).json({ received: true });
+};
+
 export = {
   getSmsLogs,
   retrySms,
+  deliveryReportCallback,
 };

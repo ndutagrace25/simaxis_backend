@@ -19,6 +19,39 @@ const MAX_ATTEMPTS = 1 + RETRY_DELAYS_MINUTES.length;
 // mid-send) is picked up again by the retry job.
 const STUCK_AFTER_MINUTES = 10;
 
+// Advanta response codes that will fail the same way however often we retry
+// (https://developers.advantasms.com/sms-api/codes.html). These are marked
+// Failed straight away so staff see them; "Retry now" still works once fixed.
+// Retryable: 1004 low credit, 1005/1007 system error, 4090 internal error,
+// and network/timeouts.
+const PERMANENT_ERROR_CODES = new Set([
+  "1001", // Invalid sender id
+  "1002", // Network not allowed
+  "1003", // Invalid mobile number
+  "1006", // Invalid credentials
+  "1009", // Unsupported data type
+  "1010", // Unsupported request type
+  "1012", // Too many messages on SMS list
+  "1104", // Too many comma separated contacts
+  "4091", // No Partner ID is set
+  "4092", // No API key provided
+  "4093", // Details not found
+]);
+
+// Delivery report outcomes that won't change any more
+// (https://developers.advantasms.com/sms-api/delivery-status.html).
+// SentToNetwork and Scheduled can still move on, so we keep checking those.
+export const FINAL_DELIVERY_STATUSES = [
+  "DeliveredToTerminal",
+  "SenderName Blacklisted",
+  "AbsentSubscriber",
+  "DeliveryImpossible",
+  "Unknown",
+];
+// Stop asking Advanta for a delivery report after this long
+// (AbsentSubscriber can take 18-24 hours to come back).
+const DLR_POLL_WINDOW_HOURS = 48;
+
 const SHA256_HEX = /^[a-f0-9]{64}$/i;
 
 export const isHashedMsisdn = (mobile: string) =>
@@ -149,7 +182,8 @@ const attemptSend = async (log: SmsLog): Promise<boolean> => {
     };
   }
 
-  const retryDelay = RETRY_DELAYS_MINUTES[attempts - 1];
+  const permanent = !outcome.ok && PERMANENT_ERROR_CODES.has(String(outcome.code));
+  const retryDelay = permanent ? undefined : RETRY_DELAYS_MINUTES[attempts - 1];
   await log.update({
     status: outcome.ok ? "sent" : "failed",
     response_code: outcome.code,
@@ -259,6 +293,148 @@ export const retrySmsNow = async (id: string) => {
   return log;
 };
 
+// Advanta sends times like "2025-09-12 10:16:10" in Kenyan time.
+const parseAdvantaTime = (value: unknown): Date | null => {
+  if (!value || typeof value !== "string") return null;
+  const date = new Date(`${value.trim().replace(" ", "T")}+03:00`);
+  return isNaN(date.getTime()) ? null : date;
+};
+
+/**
+ * Records a delivery report against the SMS with this Advanta message ID.
+ * Used by both the callback endpoint and the getdlr poller.
+ */
+export const applyDeliveryReport = async (
+  messageId: string,
+  report: {
+    description: string;
+    code?: string | number | null;
+    time?: string | null;
+    tat?: string | null;
+  }
+) => {
+  if (!messageId || !report.description) return 0;
+  const [updated] = await SmsLog.update(
+    {
+      delivery_status: String(report.description).trim(),
+      delivery_code:
+        report.code !== undefined && report.code !== null
+          ? String(report.code)
+          : null,
+      delivered_at: parseAdvantaTime(report.time),
+      delivery_tat: report.tat ? String(report.tat) : null,
+      dlr_checked_at: new Date(),
+    },
+    { where: { message_id: String(messageId) } }
+  );
+  if (updated) {
+    logging.info("SMS delivery report", `messageid=${messageId} ${report.description}`);
+  }
+  return updated;
+};
+
+// Minutes to wait before asking Advanta again, by how many times we've asked.
+const dlrPollDelayMinutes = (checks: number) =>
+  checks < 3 ? 5 : checks < 6 ? 30 : 180;
+
+let dlrPollRunning = false;
+
+/**
+ * Asks Advanta (getdlr) for delivery reports of accepted messages that don't
+ * have a final outcome yet. Works without the callback being configured, and
+ * catches anything the callback missed.
+ */
+export const pollDeliveryReports = async () => {
+  if (dlrPollRunning || !sms_config?.mainBaseUrl) return;
+  dlrPollRunning = true;
+  try {
+    const windowStart = new Date(
+      Date.now() - DLR_POLL_WINDOW_HOURS * 60 * 60 * 1000
+    );
+    const candidates = await SmsLog.findAll({
+      where: {
+        status: "sent",
+        message_id: { [Op.ne]: null },
+        created_at: { [Op.gte]: windowStart },
+        [Op.or]: [
+          { delivery_status: null },
+          { delivery_status: { [Op.notIn]: FINAL_DELIVERY_STATUSES } },
+        ],
+      },
+      order: [["created_at", "ASC"]],
+      limit: 200,
+    });
+
+    const now = Date.now();
+    const due = candidates
+      .filter((log) => {
+        const last = log.dlr_checked_at || log.last_attempt_at || log.created_at;
+        const lastMs = last ? new Date(last).getTime() : 0;
+        return now - lastMs >= dlrPollDelayMinutes(log.dlr_checks) * 60 * 1000;
+      })
+      .slice(0, 50);
+
+    for (const log of due) {
+      try {
+        const response = await axios.post(
+          `${sms_config.mainBaseUrl}/getdlr/`,
+          {
+            apikey: sms_config?.apikey,
+            partnerID: sms_config?.partnerID,
+            messageID: log.message_id,
+          },
+          { timeout: REQUEST_TIMEOUT_MS }
+        );
+        const body = response.data || {};
+        const description = body["delivery-description"];
+        if (String(body["response-code"]) === "200" && description) {
+          await applyDeliveryReport(String(log.message_id), {
+            description,
+            code: body["delivery-status"],
+            time: body["delivery-time"],
+            tat: body["delivery-tat"],
+          });
+        }
+        // "No dlr" yet: just note that we checked.
+        await SmsLog.update(
+          { dlr_checked_at: new Date(), dlr_checks: log.dlr_checks + 1 },
+          { where: { id: log.id } }
+        );
+      } catch (error: any) {
+        logging.warn("DLR poll failed", `log=${log.id} ${error?.message}`);
+        await SmsLog.update(
+          { dlr_checked_at: new Date(), dlr_checks: log.dlr_checks + 1 },
+          { where: { id: log.id } }
+        );
+      }
+    }
+  } catch (error: any) {
+    logging.error("DLR poll job error", error?.message);
+  } finally {
+    dlrPollRunning = false;
+  }
+};
+
+/**
+ * Adds the delivery-report columns if the migration hasn't been run yet, so a
+ * deploy without `db:migrate` doesn't break every SMS query. Safe to repeat.
+ */
+export const ensureSmsLogDeliveryColumns = async () => {
+  try {
+    await sequelize.query(`
+      ALTER TABLE sms_logs
+        ADD COLUMN IF NOT EXISTS delivery_status VARCHAR(255),
+        ADD COLUMN IF NOT EXISTS delivery_code VARCHAR(255),
+        ADD COLUMN IF NOT EXISTS delivered_at TIMESTAMPTZ,
+        ADD COLUMN IF NOT EXISTS delivery_tat VARCHAR(255),
+        ADD COLUMN IF NOT EXISTS dlr_checked_at TIMESTAMPTZ,
+        ADD COLUMN IF NOT EXISTS dlr_checks INTEGER NOT NULL DEFAULT 0
+    `);
+  } catch (error: any) {
+    logging.error("Could not ensure sms_logs delivery columns", error?.message);
+  }
+};
+
 let retryRunning = false;
 
 export const retryFailedSms = async () => {
@@ -305,5 +481,6 @@ export const retryFailedSms = async () => {
 
 export const startSmsRetryJob = () => {
   cron.schedule("*/2 * * * *", retryFailedSms);
-  logging.info("SMS retry job scheduled", "every 2 minutes");
+  cron.schedule("*/5 * * * *", pollDeliveryReports);
+  logging.info("SMS jobs scheduled", "retries every 2 min, delivery reports every 5 min");
 };

@@ -182,7 +182,7 @@ const paymentCallback = async (req: Request, res: Response) => {
           // send sms
           await sendTokenSms({
             source: "stk_callback",
-            route: "sms",
+            route: "otp",
             mobile: `+${phone_number?.Value}`,
             // @ts-ignore
             meter_id,
@@ -549,7 +549,7 @@ const manualPayment = async (req: Request, res: Response) => {
         // send sms
         await sendTokenSms({
           source: "manual_payment",
-          route: "sms",
+          route: "otp",
           mobile: phone,
           meter_id: meter?.id ? String(meter.id) : null,
           meter_number: String(meter?.serial_number ?? ""),

@@ -28,6 +28,12 @@ export interface SmsLogAttributes {
   last_error?: string | null;
   last_attempt_at?: Date | null;
   next_retry_at?: Date | null;
+  delivery_status?: string | null;
+  delivery_code?: string | null;
+  delivered_at?: Date | null;
+  delivery_tat?: string | null;
+  dlr_checked_at?: Date | null;
+  dlr_checks?: number;
   created_at?: Date;
   updated_at?: Date;
 }
@@ -55,6 +61,12 @@ export class SmsLog
   public last_error?: string | null;
   public last_attempt_at?: Date | null;
   public next_retry_at?: Date | null;
+  public delivery_status?: string | null;
+  public delivery_code?: string | null;
+  public delivered_at?: Date | null;
+  public delivery_tat?: string | null;
+  public dlr_checked_at?: Date | null;
+  public dlr_checks!: number;
   public created_at?: Date;
   public updated_at?: Date;
 }
@@ -97,6 +109,16 @@ export const SmsLogFactory = (sequelize: Sequelize) => {
       last_error: { type: DataTypes.TEXT, allowNull: true },
       last_attempt_at: { type: DataTypes.DATE, allowNull: true },
       next_retry_at: { type: DataTypes.DATE, allowNull: true },
+      delivery_status: { type: DataTypes.STRING, allowNull: true },
+      delivery_code: { type: DataTypes.STRING, allowNull: true },
+      delivered_at: { type: DataTypes.DATE, allowNull: true },
+      delivery_tat: { type: DataTypes.STRING, allowNull: true },
+      dlr_checked_at: { type: DataTypes.DATE, allowNull: true },
+      dlr_checks: {
+        type: DataTypes.INTEGER,
+        allowNull: false,
+        defaultValue: 0,
+      },
     },
     {
       sequelize,

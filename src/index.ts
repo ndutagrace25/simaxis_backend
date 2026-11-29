@@ -1,7 +1,10 @@
 import express, { Application, NextFunction, Request, Response } from "express";
 import logging from "npmlog";
 import { sequelize } from "./models";
-import { startSmsRetryJob } from "./utils/tokenSms";
+import {
+  ensureSmsLogDeliveryColumns,
+  startSmsRetryJob,
+} from "./utils/tokenSms";
 import dotenv from "dotenv";
 // @ts-ignore
 import cors from "cors";
@@ -71,8 +74,9 @@ app.use("/website-token-checks", website_token_checks);
 
 sequelize
   .sync()
-  .then(() => {
+  .then(async () => {
     logging.info("DB connected successfully", "");
+    await ensureSmsLogDeliveryColumns();
     startSmsRetryJob();
   })
   .catch((err) => {

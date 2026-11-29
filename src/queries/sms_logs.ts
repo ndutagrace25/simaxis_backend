@@ -1,8 +1,14 @@
 import { Op, WhereOptions } from "sequelize";
 import { SmsLog, sequelize } from "../models";
+import { FINAL_DELIVERY_STATUSES } from "../utils/tokenSms";
+
+const NOT_DELIVERED_STATUSES = FINAL_DELIVERY_STATUSES.filter(
+  (s) => s !== "DeliveredToTerminal"
+);
 
 interface SmsLogFilters {
   status?: string;
+  delivery?: string;
   search?: string;
   startDate?: string;
   endDate?: string;
@@ -17,6 +23,25 @@ const buildWhere = (filters: SmsLogFilters, includeStatus: boolean) => {
 
   if (includeStatus && filters.status && STATUSES.includes(filters.status)) {
     where.status = filters.status;
+  }
+
+  // Delivery filter only applies to the main list (summary shows all).
+  if (includeStatus && filters.delivery) {
+    if (filters.delivery === "delivered") {
+      where.status = "sent";
+      where.delivery_status = "DeliveredToTerminal";
+    } else if (filters.delivery === "blocked") {
+      where.status = "sent";
+      where.delivery_status = "SenderName Blacklisted";
+    } else if (filters.delivery === "not_delivered") {
+      where.status = "sent";
+      where.delivery_status = { [Op.in]: NOT_DELIVERED_STATUSES };
+    } else if (filters.delivery === "awaiting") {
+      where.status = "sent";
+      where.delivery_status = {
+        [Op.or]: [null, { [Op.notIn]: FINAL_DELIVERY_STATUSES }],
+      };
+    }
   }
 
   if (filters.search) {
@@ -110,7 +135,40 @@ const getSmsLogSummary = async (filters: SmsLogFilters) => {
   };
   for (const row of byStatus) counts[row.status] = Number(row.count);
 
+  const deliveryRows = (await SmsLog.findAll({
+    where: { ...(where as any), status: "sent" },
+    attributes: [
+      "delivery_status",
+      [sequelize.fn("COUNT", sequelize.col("id")), "count"],
+    ],
+    group: ["delivery_status"],
+    raw: true,
+  })) as unknown as { delivery_status: string | null; count: string }[];
+
+  let delivered = 0;
+  let blocked = 0;
+  let notDelivered = 0;
+  const deliveryBreakdown: { status: string; count: number }[] = [];
+  for (const row of deliveryRows) {
+    const count = Number(row.count);
+    if (row.delivery_status === "DeliveredToTerminal") delivered += count;
+    else if (row.delivery_status && NOT_DELIVERED_STATUSES.includes(row.delivery_status)) {
+      notDelivered += count;
+      if (row.delivery_status === "SenderName Blacklisted") blocked += count;
+    }
+    if (row.delivery_status) {
+      deliveryBreakdown.push({ status: row.delivery_status, count });
+    }
+  }
+  deliveryBreakdown.sort((a, b) => b.count - a.count);
+
   return {
+    // Delivery outcome of messages Advanta accepted
+    delivered,
+    not_delivered: notDelivered,
+    blocked,
+    awaiting_report: counts.sent - delivered - notDelivered,
+    delivery_breakdown: deliveryBreakdown,
     sent: counts.sent,
     // Gave up after all automatic retries; needs "Retry now" or investigation
     failed: counts.failed - retrying,
