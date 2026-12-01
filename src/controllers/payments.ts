@@ -874,12 +874,14 @@ const publicBuyToken = async (req: Request, res: Response) => {
       })}`
     );
 
-    record("sent", {
+    // Awaited so the website gets an id to poll for the payment result.
+    const sent: any = await record("sent", {
       checkout_request_id: response.data?.CheckoutRequestID ?? null,
     });
 
     return res.status(httpStatus.OK).json({
       statusCode: httpStatus.OK,
+      request_id: sent?.id ?? null,
       message:
         response.data?.CustomerMessage ||
         "Check your phone and enter your M-Pesa PIN to complete the payment.",
@@ -905,6 +907,37 @@ const publicBuyToken = async (req: Request, res: Response) => {
       statusCode: httpStatus.BAD_GATEWAY,
       message:
         "We couldn't send the M-Pesa prompt right now. Please try again shortly, or pay via Paybill.",
+    });
+  }
+};
+
+// Website polls this after a Buy Tokens request until the customer pays or
+// cancels. Status comes from the STK callback (see paymentCallback).
+const publicBuyTokenStatus = async (req: Request, res: Response) => {
+  const id = String(req.params?.id || "");
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) {
+    return res
+      .status(httpStatus.NOT_FOUND)
+      .json({ statusCode: httpStatus.NOT_FOUND, message: "Not found" });
+  }
+  try {
+    const request: any = await websiteStkPushQueries.getById(id);
+    if (!request) {
+      return res
+        .status(httpStatus.NOT_FOUND)
+        .json({ statusCode: httpStatus.NOT_FOUND, message: "Not found" });
+    }
+    return res.status(httpStatus.OK).json({
+      statusCode: httpStatus.OK,
+      status: request.status, // sent | paid | not_paid | failed | rejected
+      result_desc: request.result_desc ?? null,
+      amount: request.amount,
+      meter_number: request.meter_number,
+    });
+  } catch (error: any) {
+    return res.status(httpStatus.BAD_REQUEST).json({
+      statusCode: httpStatus.BAD_REQUEST,
+      message: error.message,
     });
   }
 };
@@ -972,6 +1005,7 @@ export = {
   manualPayment,
   mpesaConfirmation,
   publicBuyToken,
+  publicBuyTokenStatus,
   mpesaValidation,
   paymentCallback,
   timeoutUrl,

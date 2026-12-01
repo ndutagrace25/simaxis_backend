@@ -29,4 +29,18 @@ const publicStkPushLimiter = rateLimit({
   },
 });
 
-export { publicTokenLookupLimiter, publicStkPushLimiter };
+// Status checks while a website customer completes an M-Pesa prompt: the
+// website polls every few seconds for up to ~2 minutes per purchase.
+const publicStkStatusLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 300,
+  keyGenerator: websiteClientKey,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: {
+    statusCode: 429,
+    message: "Too many requests. Please try again later.",
+  },
+});
+
+export { publicTokenLookupLimiter, publicStkPushLimiter, publicStkStatusLimiter };

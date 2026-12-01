@@ -1,7 +1,10 @@
 import express, { Router } from "express";
 import payments from "../controllers/payments";
 import verifyToken from "../utils/verifyToken";
-import { publicStkPushLimiter } from "../utils/rateLimiter";
+import {
+  publicStkPushLimiter,
+  publicStkStatusLimiter,
+} from "../utils/rateLimiter";
 import { requireWebsiteProxy } from "../utils/websiteProxy";
 
 const router: Router = express.Router();
@@ -16,6 +19,12 @@ router.post(
   requireWebsiteProxy,
   publicStkPushLimiter,
   payments.publicBuyToken
+);
+router.get(
+  "/public/buy-token/:id",
+  requireWebsiteProxy,
+  publicStkStatusLimiter,
+  payments.publicBuyTokenStatus
 );
 
 export default router;

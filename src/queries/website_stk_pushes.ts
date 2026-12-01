@@ -30,6 +30,11 @@ const create = async (data: {
   checkout_request_id?: string | null;
 }) => WebsiteStkPush.create(data);
 
+const getById = async (id: string) =>
+  WebsiteStkPush.findByPk(id, {
+    attributes: ["id", "status", "result_desc", "amount", "meter_number"],
+  });
+
 // Records the outcome from Safaricom's STK callback. No-op for STK pushes
 // that didn't come from the website (e.g. the dashboard's Pay button).
 const recordCallbackResult = async (
@@ -110,6 +115,7 @@ const getWebsiteStkPushReport = async (period: ReportPeriod, range: DateRange) =
 
 export = {
   create,
+  getById,
   recordCallbackResult,
   getWebsiteStkPushSummary,
   getWebsiteStkPushReport,
