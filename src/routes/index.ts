@@ -11,6 +11,7 @@ import payments from "./payments";
 import sms_logs from "./sms_logs";
 import tenant from "./tenant";
 import user from "./user";
+import website_stk_pushes from "./website_stk_pushes";
 import website_token_checks from "./website_token_checks";
 
 export {
@@ -27,5 +28,6 @@ export {
   sms_logs,
   tenant,
   user,
+  website_stk_pushes,
   website_token_checks,
 };

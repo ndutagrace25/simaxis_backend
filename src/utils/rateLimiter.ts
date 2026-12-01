@@ -1,10 +1,12 @@
 import rateLimit from "express-rate-limit";
+import { websiteClientKey } from "./websiteProxy";
 
 // Guards public, unauthenticated endpoints (e.g. meter/payment lookups) from
 // being scraped or brute-forced. Keyed by IP by default.
 const publicTokenLookupLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   max: 8,
+  keyGenerator: websiteClientKey,
   standardHeaders: true,
   legacyHeaders: false,
   message: {
@@ -13,4 +15,18 @@ const publicTokenLookupLimiter = rateLimit({
   },
 });
 
-export { publicTokenLookupLimiter };
+// Public "buy tokens" form: every request sends a real M-Pesa prompt to a
+// phone, so keep it tight to stop people spamming prompts to others.
+const publicStkPushLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 5,
+  keyGenerator: websiteClientKey,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: {
+    statusCode: 429,
+    message: "Too many payment requests. Please wait a few minutes and try again.",
+  },
+});
+
+export { publicTokenLookupLimiter, publicStkPushLimiter };

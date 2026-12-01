@@ -12,6 +12,10 @@ import cors from "cors";
 dotenv.config();
 
 const app: Application = express();
+// Render sits in front of the app as a single proxy hop. Trusting it makes
+// req.ip the visitor's real IP, so the per-IP rate limiters on public
+// endpoints limit each visitor rather than everyone at once.
+app.set("trust proxy", 1);
 const PORT = process.env.SI_PORT || 5002;
 
 const corsOptions = {
@@ -54,6 +58,7 @@ import {
   sms_logs,
   tenant,
   user,
+  website_stk_pushes,
   website_token_checks,
 } from "./routes";
 
@@ -70,6 +75,7 @@ app.use("/sms-logs", sms_logs);
 app.use("/tenant", tenant);
 app.use("/tokens", meter_tokens);
 app.use("/user", user);
+app.use("/website-stk-pushes", website_stk_pushes);
 app.use("/website-token-checks", website_token_checks);
 
 sequelize

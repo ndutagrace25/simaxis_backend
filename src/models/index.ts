@@ -12,6 +12,7 @@ import { TenantsFactory } from "./tenants";
 import { WebsiteTokenCheckFactory } from "./website_token_checks";
 import { EsperanzaPaymentFactory } from "./esperanza_payments";
 import { SmsLogFactory } from "./sms_logs";
+import { WebsiteStkPushFactory } from "./website_stk_pushes";
 dotenv.config();
 
 const env = process.env.NODE_ENV;
@@ -40,6 +41,7 @@ const Tenant = TenantsFactory(sequelize);
 const WebsiteTokenCheck = WebsiteTokenCheckFactory(sequelize);
 const EsperanzaPayment = EsperanzaPaymentFactory(sequelize);
 const SmsLog = SmsLogFactory(sequelize);
+const WebsiteStkPush = WebsiteStkPushFactory(sequelize);
 
 // Define associations
 // CUSTOMERS AND USERS
@@ -82,5 +84,6 @@ export {
   SmsLog,
   Tenant,
   User,
+  WebsiteStkPush,
   WebsiteTokenCheck,
 };

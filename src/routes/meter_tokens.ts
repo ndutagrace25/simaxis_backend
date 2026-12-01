@@ -2,6 +2,7 @@ import express, { Router } from "express";
 import meter_tokens from "../controllers/meter_tokens";
 import verifyToken from "../utils/verifyToken";
 import { publicTokenLookupLimiter } from "../utils/rateLimiter";
+import { requireWebsiteProxy } from "../utils/websiteProxy";
 
 const router: Router = express.Router();
 
@@ -20,6 +21,7 @@ router.post(
 // rate-limited per IP to slow down enumeration attempts.
 router.get(
   "/public/last-token",
+  requireWebsiteProxy,
   publicTokenLookupLimiter,
   meter_tokens.getLatestTokensForCustomer
 );

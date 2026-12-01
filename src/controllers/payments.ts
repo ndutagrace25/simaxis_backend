@@ -14,6 +14,7 @@ import { validationResult } from "express-validator";
 import cron from "node-cron";
 import logging from "npmlog";
 import { sendTokenSms } from "../utils/tokenSms";
+import websiteStkPushQueries from "../queries/website_stk_pushes";
 
 const stron_config = require("../config/config").stron;
 const sms_config = require("../config/config").sms;
@@ -110,6 +111,36 @@ const paymentCallback = async (req: Request, res: Response) => {
   const { Body } = req.body;
 
   console.log(Body, "getting here");
+
+  // If this STK push came from the website's Buy Tokens form, record whether
+  // the customer paid. Does nothing for dashboard STK pushes.
+  const checkoutRequestId = Body?.stkCallback?.CheckoutRequestID;
+  if (checkoutRequestId) {
+    websiteStkPushQueries
+      .recordCallbackResult(String(checkoutRequestId), {
+        paid: Body?.stkCallback?.ResultCode === 0,
+        mpesa_receipt: Body?.stkCallback?.CallbackMetadata?.Item?.find(
+          (x: any) => x.Name === "MpesaReceiptNumber"
+        )?.Value,
+        result_desc: Body?.stkCallback?.ResultDesc,
+      })
+      .then((updated) => {
+        if (updated) {
+          console.log(
+            `[STK] ${JSON.stringify({
+              step: "public_buy_callback",
+              checkout_request_id: checkoutRequestId,
+              result_code: Body?.stkCallback?.ResultCode ?? null,
+            })}`
+          );
+        }
+      })
+      .catch((error: any) =>
+        console.log(
+          `[STK] ${JSON.stringify({ step: "callback_record_error", message: error?.message })}`
+        )
+      );
+  }
 
   let mpesaCode: any;
 
@@ -728,6 +759,156 @@ const manualPayment = async (req: Request, res: Response) => {
   }
 };
 
+const MPESA_API_URL =
+  process.env.MPESA_API_URL || "https://mpesa-api-crjs.onrender.com";
+const PUBLIC_BUY_MIN_AMOUNT = 10;
+const PUBLIC_BUY_MAX_AMOUNT = 150000;
+
+// Public (website) token purchase: the customer gives only their meter number,
+// M-Pesa phone and amount. We look the meter up here so the website never
+// needs internal IDs, refuse meters that can't be vended, then ask the
+// mpesa_api service to send the STK push. Its callback lands on
+// paymentCallback, which saves the payment, vends with Stron and SMSes the
+// token exactly as for dashboard purchases.
+const publicBuyToken = async (req: Request, res: Response) => {
+  const meter_number = String(req.body?.meter_number ?? "").trim();
+  const rawPhone = String(req.body?.phone ?? "").trim();
+  const amount = Number(req.body?.amount);
+
+  const reject = (status: number, message: string, reason: string) => {
+    console.log(
+      `[STK] ${JSON.stringify({ step: "public_buy_rejected", reason, meter_number })}`
+    );
+    return res.status(status).json({ statusCode: status, message });
+  };
+
+  if (!/^\d{11}$/.test(meter_number)) {
+    return reject(
+      httpStatus.BAD_REQUEST,
+      "Meter number must be exactly 11 digits.",
+      "invalid_meter_number"
+    );
+  }
+
+  const phone = rawPhone ? cleanPhone(rawPhone) : "";
+  if (!/^\+254[17]\d{8}$/.test(phone)) {
+    return reject(
+      httpStatus.BAD_REQUEST,
+      "Enter a valid Safaricom number, e.g. 0712345678.",
+      "invalid_phone"
+    );
+  }
+
+  if (
+    !Number.isInteger(amount) ||
+    amount < PUBLIC_BUY_MIN_AMOUNT ||
+    amount > PUBLIC_BUY_MAX_AMOUNT
+  ) {
+    return reject(
+      httpStatus.BAD_REQUEST,
+      `Amount must be a whole number between KES ${PUBLIC_BUY_MIN_AMOUNT} and KES ${PUBLIC_BUY_MAX_AMOUNT.toLocaleString()}.`,
+      "invalid_amount"
+    );
+  }
+
+  // From here the request is well-formed, so record it for the
+  // "STK Push via Website" report. Tracking must never block a payment.
+  const record = (
+    status: "rejected" | "failed" | "sent",
+    extra: { reason?: string; checkout_request_id?: string | null } = {}
+  ) =>
+    websiteStkPushQueries
+      .create({ meter_number, phone, amount, status, ...extra })
+      .catch((error: any) =>
+        console.log(
+          `[STK] ${JSON.stringify({ step: "record_error", message: error?.message })}`
+        )
+      );
+
+  try {
+    const meter: any = await meterQueries.getMeterBySerialNumber(
+      // @ts-ignore serial numbers are stored as strings in practice
+      meter_number
+    );
+    const customer_meter: any = meter
+      ? await customerMeterQueries.getCustomerMeterByMeterId(meter.id)
+      : null;
+
+    if (!meter || !customer_meter) {
+      record("rejected", { reason: "meter_not_found" });
+      return reject(
+        httpStatus.NOT_FOUND,
+        "We couldn't find that meter number. Please check it and try again.",
+        "meter_not_found"
+      );
+    }
+
+    if (!customer_meter?.dataValues?.is_synced_to_stron) {
+      record("rejected", { reason: "meter_not_synced" });
+      return reject(
+        httpStatus.UNPROCESSABLE_ENTITY,
+        "This meter can't receive tokens online yet. Please contact us.",
+        "meter_not_synced"
+      );
+    }
+
+    const response = await axios.post(
+      `${MPESA_API_URL}/pay`,
+      {
+        phone,
+        amount,
+        meter_number,
+        meter_id: meter.id,
+        customer_id: customer_meter.customer_id,
+      },
+      { timeout: 30000 }
+    );
+
+    console.log(
+      `[STK] ${JSON.stringify({
+        step: "public_buy_stk_sent",
+        meter_number,
+        amount,
+        checkout_request_id: response.data?.CheckoutRequestID ?? null,
+        response_code: response.data?.ResponseCode ?? null,
+      })}`
+    );
+
+    record("sent", {
+      checkout_request_id: response.data?.CheckoutRequestID ?? null,
+    });
+
+    return res.status(httpStatus.OK).json({
+      statusCode: httpStatus.OK,
+      message:
+        response.data?.CustomerMessage ||
+        "Check your phone and enter your M-Pesa PIN to complete the payment.",
+    });
+  } catch (error: any) {
+    console.log(
+      `[STK] ${JSON.stringify({
+        step: "public_buy_error",
+        meter_number,
+        message: error?.message ?? null,
+        http_status: error?.response?.status ?? null,
+        response_body: error?.response?.data
+          ? JSON.stringify(error.response.data).slice(0, 500)
+          : null,
+      })}`
+    );
+    record("failed", {
+      reason: String(
+        error?.response?.data?.errorMessage || error?.message || "unknown"
+      ).slice(0, 255),
+    });
+    return res.status(httpStatus.BAD_GATEWAY).json({
+      statusCode: httpStatus.BAD_GATEWAY,
+      message:
+        "We couldn't send the M-Pesa prompt right now. Please try again shortly, or pay via Paybill.",
+    });
+  }
+};
+
 const getRevenueData = async (req: Request, res: Response) => {
   const filterType: FilterType = req.query.filterType as FilterType;
   const selectedDate: string = req.query.selectedDate as string;
@@ -790,6 +971,7 @@ export = {
   getAllPayments,
   manualPayment,
   mpesaConfirmation,
+  publicBuyToken,
   mpesaValidation,
   paymentCallback,
   timeoutUrl,
