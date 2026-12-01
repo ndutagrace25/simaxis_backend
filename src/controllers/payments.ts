@@ -18,6 +18,22 @@ import { sendTokenSms } from "../utils/tokenSms";
 const stron_config = require("../config/config").stron;
 const sms_config = require("../config/config").sms;
 
+// One-line JSON log for each step of a C2B (paybill) payment. Search Render
+// logs for "[C2B]" or for a TransID to follow a single transaction.
+const c2bLog = (
+  step: string,
+  transId: string | undefined,
+  details: Record<string, unknown> = {}
+) => {
+  console.log(
+    `[C2B] ${JSON.stringify({ step, trans_id: transId ?? null, ...details })}`
+  );
+};
+
+// Last 4 digits only, so full tokens don't end up in logs.
+const maskToken = (token: unknown) =>
+  token ? `****${String(token).replace(/\s/g, "").slice(-4)}` : null;
+
 interface RevenueDataPoint {
   period: string;
   revenue: number;
@@ -287,6 +303,15 @@ const getAllPayments = async (req: Request, res: Response) => {
 
 const mpesaConfirmation = async (req: Request, res: Response) => {
   console.log(req.body.MSISDN, "MSISDN CONFIRMATION");
+  const transId = req.body?.TransID;
+  c2bLog("confirmation_received", transId, {
+    path: req.originalUrl,
+    bill_ref: req.body?.BillRefNumber ?? null,
+    amount: req.body?.TransAmount ?? null,
+    trans_time: req.body?.TransTime ?? null,
+    short_code: req.body?.BusinessShortCode ?? null,
+    msisdn: req.body?.MSISDN ? `${String(req.body.MSISDN).slice(0, 12)}...` : null,
+  });
   if (req.body.BillRefNumber) {
     // get meter by serial number
     const meter = await meterQueries.getMeterBySerialNumber(
@@ -294,11 +319,15 @@ const mpesaConfirmation = async (req: Request, res: Response) => {
     );
 
     if (!meter) {
+      c2bLog("rejected_meter_not_found", transId, {
+        bill_ref: req.body.BillRefNumber,
+      });
       return res.status(httpStatus.OK).json({
         ResultCode: "C2B00012", // invalid account number
         ResultDesc: "Rejected",
       });
     } else {
+      let stage = "customer_meter_lookup";
       try {
         const customer_meter =
           await customerMeterQueries.getCustomerMeterByMeterId(
@@ -308,11 +337,19 @@ const mpesaConfirmation = async (req: Request, res: Response) => {
 
         console.log(customer_meter?.dataValues?.is_synced_to_stron);
         // check if the payment is already submited
+        stage = "duplicate_check";
         const paymentCodeExists = await paymentsQueries.getPaymentByMpesaCode(
           req.body.TransID
         );
 
-        // console.log(paymentCodeExists)
+        c2bLog("meter_found", transId, {
+          meter_id: meter?.dataValues?.id ?? null,
+          meter_number: meter?.serial_number ?? null,
+          customer_meter_found: !!customer_meter,
+          customer_id: customer_meter?.customer_id ?? null,
+          is_synced_to_stron: !!customer_meter?.dataValues?.is_synced_to_stron,
+          already_recorded: !!paymentCodeExists?.payment_code,
+        });
 
         if (
           !paymentCodeExists?.payment_code &&
@@ -333,9 +370,21 @@ const mpesaConfirmation = async (req: Request, res: Response) => {
           };
 
           // save payment
-          await paymentsQueries.create(data);
+          stage = "save_payment";
+          const savedPayment = await paymentsQueries.create(data);
+          c2bLog("payment_saved", transId, {
+            payment_id: savedPayment?.id ?? data.id,
+            amount: data.amount,
+            meter_number: data.meter_number,
+          });
 
           // send to stron
+          stage = "stron_vend";
+          const stronStarted = Date.now();
+          c2bLog("stron_request", transId, {
+            meter_number: meter?.serial_number ?? null,
+            amount: req.body.TransAmount,
+          });
           let stronToken = await axios.post(
             `http://www.server-newv.stronpower.com/api/VendingMeter`,
             {
@@ -348,9 +397,32 @@ const mpesaConfirmation = async (req: Request, res: Response) => {
             }
           );
 
+          const stronFirst = Array.isArray(stronToken?.data)
+            ? stronToken.data[0]
+            : undefined;
+          c2bLog("stron_response", transId, {
+            http_status: stronToken?.status ?? null,
+            duration_ms: Date.now() - stronStarted,
+            is_array: Array.isArray(stronToken?.data),
+            items: Array.isArray(stronToken?.data) ? stronToken.data.length : null,
+            has_token: !!stronFirst?.Token,
+            token: maskToken(stronFirst?.Token),
+            total_unit: stronFirst?.Total_unit ?? null,
+            // Raw body only when there is no token, to see Stron's error.
+            ...(stronFirst?.Token
+              ? {}
+              : { body: JSON.stringify(stronToken?.data ?? null).slice(0, 500) }),
+          });
+
           if (stronToken?.data?.length > 0) {
             let token = stronToken?.data[0];
+            if (!token?.Token) {
+              c2bLog("warning_stron_returned_no_token", transId, {
+                body: JSON.stringify(token ?? null).slice(0, 500),
+              });
+            }
             // save token
+            stage = "save_token";
             let tokenData: any = {
               token: token?.Token,
               meter_id: meter?.id,
@@ -362,11 +434,17 @@ const mpesaConfirmation = async (req: Request, res: Response) => {
             };
 
             await tokensQueries.create(tokenData);
+            c2bLog("token_saved", transId, {
+              token_id: tokenData.id,
+              token: maskToken(token?.Token),
+              total_units: token?.Total_unit ?? null,
+            });
 
             // send sms
             // Safaricom sends a hashed MSISDN here; sendTokenSms matches it
             // against known numbers for this meter, or lets Advanta resolve it.
-            await sendTokenSms({
+            stage = "send_sms";
+            const smsLog: any = await sendTokenSms({
               source: "c2b_confirmation",
               route: "otp",
               mobile: `${req.body.MSISDN}`,
@@ -380,7 +458,17 @@ const mpesaConfirmation = async (req: Request, res: Response) => {
                 "YYYY/MM/D HH:mm"
               )}\nUnits: ${token?.Total_unit}\nAmt: ${req.body.TransAmount}`,
             });
+            c2bLog("sms_result", transId, {
+              sms_log_id: smsLog?.id ?? null,
+              logged: !!smsLog,
+              is_hashed: smsLog?.is_hashed ?? null,
+              phone_resolved: !!smsLog?.resolved_phone,
+              status: smsLog?.status ?? null,
+              response_code: smsLog?.response_code ?? null,
+              last_error: smsLog?.last_error ?? null,
+            });
             console.log("CONFIRMATION SUCCESSFUL");
+            c2bLog("completed", transId);
 
             return res.status(httpStatus.OK).json({
               ResultCode: "0",
@@ -388,6 +476,9 @@ const mpesaConfirmation = async (req: Request, res: Response) => {
             });
           } else {
             console.log("REJECT 1");
+            c2bLog("rejected_stron_empty_response", transId, {
+              note: "payment was saved but no token was issued",
+            });
             return res.status(httpStatus.OK).json({
               ResultCode: "C2B00016",
               ResultDesc: "Rejected",
@@ -395,6 +486,14 @@ const mpesaConfirmation = async (req: Request, res: Response) => {
           }
         } else {
           console.log("REJECT 2");
+          c2bLog(
+            paymentCodeExists?.payment_code
+              ? "skipped_duplicate"
+              : !customer_meter
+              ? "rejected_no_customer_meter"
+              : "rejected_not_synced_to_stron",
+            transId
+          );
           return res.status(httpStatus.OK).json({
             ResultCode: customer_meter?.dataValues?.is_synced_to_stron
               ? "C2B00016"
@@ -404,6 +503,16 @@ const mpesaConfirmation = async (req: Request, res: Response) => {
         }
       } catch (error: any) {
         console.log("REJECT 3", error.message);
+        c2bLog("error", transId, {
+          stage,
+          message: error?.message ?? null,
+          code: error?.code ?? null,
+          http_status: error?.response?.status ?? null,
+          response_body: error?.response?.data
+            ? JSON.stringify(error.response.data).slice(0, 500)
+            : null,
+          payment_saved: !["customer_meter_lookup", "duplicate_check", "save_payment"].includes(stage),
+        });
         return res.status(httpStatus.OK).json({
           ResultCode: "C2B00016",
           ResultDesc: "Rejected",
@@ -412,6 +521,7 @@ const mpesaConfirmation = async (req: Request, res: Response) => {
     }
   } else {
     console.log("CONFIRMATION OTHER ERRORS");
+    c2bLog("rejected_missing_bill_ref", transId);
 
     return res.status(httpStatus.OK).json({
       ResultCode: "C2B00016", // other reasons
@@ -424,6 +534,13 @@ const mpesaValidation = async (req: Request, res: Response) => {
   console.log(req.body.MSISDN, "MSISDN VALIDATION");
 
   console.log(req.body.BillRefNumber, "req.body.BillRefNumber");
+  const transId = req.body?.TransID;
+  c2bLog("validation_received", transId, {
+    path: req.originalUrl,
+    bill_ref: req.body?.BillRefNumber ?? null,
+    amount: req.body?.TransAmount ?? null,
+    trans_time: req.body?.TransTime ?? null,
+  });
 
   if (req.body.BillRefNumber) {
     // get meter by serial number
@@ -433,12 +550,22 @@ const mpesaValidation = async (req: Request, res: Response) => {
 
     if (!meter) {
       console.log("ACCOUNT METER NOT FOUND");
+      c2bLog("validation_rejected_meter_not_found", transId, {
+        bill_ref: req.body.BillRefNumber,
+      });
       return res.status(httpStatus.OK).json({
         ResultCode: "C2B00012", // invalid account number
         ResultDesc: "Rejected",
       });
     } else {
       console.log("VALIDATION SUCCESSFUL");
+      c2bLog(
+        meter?.dataValues?.is_synced_to_stron
+          ? "validation_accepted"
+          : "validation_rejected_not_synced_to_stron",
+        transId,
+        { meter_id: meter?.dataValues?.id ?? null }
+      );
       if (meter?.dataValues?.is_synced_to_stron) {
         return res.status(httpStatus.OK).json({
           ResultCode: "0",
@@ -453,6 +580,7 @@ const mpesaValidation = async (req: Request, res: Response) => {
     }
   } else {
     console.log("VALIDATION OTHER EERORS");
+    c2bLog("validation_rejected_missing_bill_ref", transId);
     return res.status(httpStatus.OK).json({
       ResultCode: "C2B00016", // other reasons
       ResultDesc: "Rejected",
