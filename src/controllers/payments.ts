@@ -30,6 +30,21 @@ const c2bLog = (
   );
 };
 
+// Safaricom sends transaction times as "YYYYMMDDHHmmss" in Kenya time
+// (C2B TransTime, STK TransactionDate). Returns the time the customer paid,
+// or the current time if the value is missing or malformed.
+const mpesaTimeToDate = (value: unknown): Date => {
+  const s = String(value ?? "").trim();
+  if (/^\d{14}$/.test(s)) {
+    const parsed = new Date(
+      `${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6, 8)}T` +
+        `${s.slice(8, 10)}:${s.slice(10, 12)}:${s.slice(12, 14)}+03:00`
+    );
+    if (!isNaN(parsed.getTime())) return parsed;
+  }
+  return new Date();
+};
+
 // Last 4 digits only, so full tokens don't end up in logs.
 const maskToken = (token: unknown) =>
   token ? `****${String(token).replace(/\s/g, "").slice(-4)}` : null;
@@ -151,7 +166,11 @@ const paymentCallback = async (req: Request, res: Response) => {
       phone_number: phone_number?.Value,
       payment_code: mpesaCode?.Value,
       amount: amount?.Value,
-      payment_date: new Date(),
+      payment_date: mpesaTimeToDate(
+        Body?.stkCallback?.CallbackMetadata?.Item?.find(
+          (x: any) => x.Name === "TransactionDate"
+        )?.Value
+      ),
       id: uuidv4(),
       payment_method: "MPESA",
       customer_id: customer_meter?.customer_id,
@@ -359,7 +378,7 @@ const mpesaConfirmation = async (req: Request, res: Response) => {
             phone_number: req.body.MSISDN,
             payment_code: req.body.TransID,
             amount: req.body.TransAmount,
-            payment_date: new Date(),
+            payment_date: mpesaTimeToDate(req.body.TransTime),
             id: uuidv4(),
             payment_method: "MPESA",
             customer_id: customer_meter?.customer_id,
