@@ -1,13 +1,26 @@
-import { User } from "../models";
+import { Customer, Tenant, User } from "../models";
 
-// Use after verifyToken. The login token carries the user's Customer/Tenant
-// record (with user_id) but not the role, so the role is read from the users
-// table on each request.
+// Use after verifyToken. The login token carries the user's Customer (or, for
+// tenants, Tenant) record — its id, name and is_verified — but not the user id
+// or role. So: token id → customers/tenants row → user_id → users.role.
+const findUserId = async (tokenUser: any): Promise<string | null> => {
+  if (tokenUser?.user_id) return tokenUser.user_id;
+  if (!tokenUser?.id) return null;
+  const customer: any = await Customer.findByPk(tokenUser.id, {
+    attributes: ["user_id"],
+  });
+  if (customer?.user_id) return customer.user_id;
+  const tenant: any = await Tenant.findByPk(tokenUser.id, {
+    attributes: ["user_id"],
+  });
+  return tenant?.user_id ?? null;
+};
+
 const requireRole =
   (...roles: string[]) =>
   async (req: any, res: any, next: any) => {
     try {
-      const userId = req.user?.user_id;
+      const userId = await findUserId(req.user);
       const user: any = userId
         ? await User.findByPk(userId, { attributes: ["id", "role"] })
         : null;
