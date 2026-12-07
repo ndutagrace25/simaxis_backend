@@ -11,6 +11,7 @@ import payments from "./payments";
 import sms_logs from "./sms_logs";
 import tenant from "./tenant";
 import user from "./user";
+import price_categories from "./price_categories";
 import website_stk_pushes from "./website_stk_pushes";
 import website_token_checks from "./website_token_checks";
 
@@ -25,6 +26,7 @@ export {
   meter_tokens,
   meter_types,
   payments,
+  price_categories,
   sms_logs,
   tenant,
   user,
