@@ -3,6 +3,7 @@ import customer_meters from "../controllers/customer_meters";
 import payments from "../controllers/payments";
 import verifyToken from "../utils/verifyToken";
 import { meterValidator } from "../utils";
+import { requireRoleWithMessage } from "../utils/requireRole";
 
 const router: Router = express.Router();
 
@@ -22,6 +23,11 @@ router.get(
 router.post(
   "/manual/payment",
   verifyToken,
+  // Only Super Admins may generate tokens manually.
+  requireRoleWithMessage(
+    ["Super Admin"],
+    "You are not authorized to generate tokens manually"
+  ),
   meterValidator.manualPayment,
   payments.manualPayment
 );

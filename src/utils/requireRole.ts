@@ -16,8 +16,9 @@ const findUserId = async (tokenUser: any): Promise<string | null> => {
   return tenant?.user_id ?? null;
 };
 
-const requireRole =
-  (...roles: string[]) =>
+// Same as requireRole, with a custom message for users without the role.
+export const requireRoleWithMessage =
+  (roles: string[], message: string) =>
   async (req: any, res: any, next: any) => {
     try {
       const userId = await findUserId(req.user);
@@ -25,10 +26,7 @@ const requireRole =
         ? await User.findByPk(userId, { attributes: ["id", "role"] })
         : null;
       if (!user || !roles.includes(user.role)) {
-        return res.status(403).json({
-          statusCode: 403,
-          message: "You don't have permission to do this.",
-        });
+        return res.status(403).json({ statusCode: 403, message });
       }
       req.role = user.role;
       next();
@@ -36,5 +34,8 @@ const requireRole =
       return res.status(500).json({ statusCode: 500, message: error.message });
     }
   };
+
+const requireRole = (...roles: string[]) =>
+  requireRoleWithMessage(roles, "You don't have permission to do this.");
 
 export default requireRole;

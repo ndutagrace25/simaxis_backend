@@ -1,6 +1,8 @@
 import express, { Router } from "express";
 import payments from "../controllers/payments";
 import verifyToken from "../utils/verifyToken";
+import { attachCurrentUser } from "../utils/currentUser";
+import { requireRoleWithMessage } from "../utils/requireRole";
 import {
   publicStkPushLimiter,
   publicStkStatusLimiter,
@@ -12,6 +14,18 @@ const router: Router = express.Router();
 router.get("/", verifyToken, payments.getAllPayments);
 
 router.get("/revenue", verifyToken, payments.getRevenueData);
+
+// Mark a payment as reversed (Super Admins only).
+router.patch(
+  "/:id/reverse",
+  verifyToken,
+  requireRoleWithMessage(
+    ["Super Admin"],
+    "You are not authorized to reverse payments"
+  ),
+  attachCurrentUser,
+  payments.reversePayment
+);
 
 // Public: used by the website "Buy Tokens" form. No login; rate-limited per IP.
 router.post(

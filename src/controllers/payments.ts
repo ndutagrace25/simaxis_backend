@@ -317,6 +317,21 @@ const paymentCallback = async (req: Request, res: Response) => {
   // }
 };
 
+const displayName = (user: any): string | null => {
+  if (!user) return null;
+  const customer = user.Customer;
+  const fullName = [customer?.first_name, customer?.last_name]
+    .filter(Boolean)
+    .join(" ");
+  return fullName || user.username || null;
+};
+
+// Flatten the reverser include into reversed_by_name.
+const serializePayment = (payment: any) => {
+  const { reverser, ...data } = payment.toJSON();
+  return { ...data, reversed_by_name: displayName(reverser) };
+};
+
 const getAllPayments = async (req: Request, res: Response) => {
   const keyword: any = req?.query?.keyword ? req.query.keyword : "";
   const startDate: any = req?.query?.start_date ? req.query.start_date : "";
@@ -324,6 +339,7 @@ const getAllPayments = async (req: Request, res: Response) => {
   const page = Math.max(1, Number(req?.query?.page) || 1);
   const limit = Math.max(1, Number(req?.query?.limit) || 10);
   const exportAll = req?.query?.export_all === "true";
+  const status: any = req?.query?.status ? req.query.status : "";
 
   try {
     const { rows: payments, count: total } = await paymentsQueries.getAllPayments({
@@ -333,17 +349,76 @@ const getAllPayments = async (req: Request, res: Response) => {
       exportAll,
       startDate,
       endDate,
+      status,
     });
 
     return res.status(httpStatus.OK).json({
       statusCode: httpStatus.OK,
-      payments,
+      payments: payments.map(serializePayment),
       total,
       page: exportAll ? 1 : page,
       limit: exportAll ? total : limit,
     });
   } catch (error: any) {
     console.error("Error fetching payments:", error);
+    return res.status(httpStatus.BAD_REQUEST).json({
+      statusCode: httpStatus.BAD_REQUEST,
+      message: error.message,
+    });
+  }
+};
+
+// Marks a payment as reversed so it no longer counts in revenue reports.
+// Records the logged-in user and their reason.
+const reversePayment = async (req: any, res: Response) => {
+  const reason = String(req.body?.reason ?? "").trim();
+  const userId = req.currentUser?.id;
+
+  if (reason.length < 5) {
+    return res.status(httpStatus.BAD_REQUEST).json({
+      statusCode: httpStatus.BAD_REQUEST,
+      message: "Please give a reason for reversing this payment (at least 5 characters).",
+    });
+  }
+  if (reason.length > 1000) {
+    return res.status(httpStatus.BAD_REQUEST).json({
+      statusCode: httpStatus.BAD_REQUEST,
+      message: "The reason can't be longer than 1000 characters.",
+    });
+  }
+  if (!userId) {
+    return res.status(httpStatus.FORBIDDEN).json({
+      statusCode: httpStatus.FORBIDDEN,
+      message: "We couldn't identify the logged-in user.",
+    });
+  }
+
+  try {
+    const result = await paymentsQueries.reversePayment(
+      String(req.params.id),
+      userId,
+      reason
+    );
+
+    if (!result) {
+      return res.status(httpStatus.NOT_FOUND).json({
+        statusCode: httpStatus.NOT_FOUND,
+        message: "Payment not found",
+      });
+    }
+    if (result.alreadyReversed) {
+      return res.status(httpStatus.CONFLICT).json({
+        statusCode: httpStatus.CONFLICT,
+        message: "This payment has already been reversed.",
+      });
+    }
+
+    return res.status(httpStatus.OK).json({
+      statusCode: httpStatus.OK,
+      message: "Payment marked as reversed",
+      payment: serializePayment(result.payment),
+    });
+  } catch (error: any) {
     return res.status(httpStatus.BAD_REQUEST).json({
       statusCode: httpStatus.BAD_REQUEST,
       message: error.message,
@@ -1002,6 +1077,7 @@ const getRevenueData = async (req: Request, res: Response) => {
 
 export = {
   getAllPayments,
+  reversePayment,
   manualPayment,
   mpesaConfirmation,
   publicBuyToken,

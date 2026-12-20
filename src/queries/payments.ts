@@ -1,4 +1,4 @@
-import { Payment } from "../models";
+import { Customer, Payment, User } from "../models";
 import { Op, fn, col, literal } from "sequelize";
 
 interface PaymentFilters {
@@ -8,7 +8,19 @@ interface PaymentFilters {
   exportAll?: boolean;
   startDate?: string;
   endDate?: string;
+  // "reversed" = only reversed payments, "active" = only non-reversed
+  status?: string;
 }
+
+// Reversed payments are kept for the record but never count as revenue.
+const NOT_REVERSED = { is_reversed: false };
+
+const reverserInclude = {
+  model: User,
+  as: "reverser",
+  attributes: ["id", "username"],
+  include: [{ model: Customer, attributes: ["first_name", "last_name"] }],
+};
 
 // Types for API responses
 interface RevenueDataPoint {
@@ -36,8 +48,15 @@ const getAllPayments = async ({
   exportAll = false,
   startDate = "",
   endDate = "",
+  status = "",
 }: PaymentFilters = {}) => {
   const where: any = {};
+
+  if (status === "reversed") {
+    where.is_reversed = true;
+  } else if (status === "active") {
+    where.is_reversed = false;
+  }
 
   if (searchTerm) {
     where[Op.or] = [
@@ -64,6 +83,8 @@ const getAllPayments = async ({
   const offset = (page - 1) * limit;
   const payments = await Payment.findAndCountAll({
     where,
+    include: [reverserInclude],
+    distinct: true,
     order: [["created_at", "DESC"]],
     ...(exportAll ? {} : { limit, offset }),
   });
@@ -84,6 +105,31 @@ const create = async (paymentDetails: {
   const meter = await Payment.create(paymentDetails);
 
   return meter;
+};
+
+const getPaymentById = async (id: string) =>
+  Payment.findByPk(id, { include: [reverserInclude] });
+
+// Marks a payment as reversed. Returns null if it doesn't exist, or the
+// unchanged payment (with alreadyReversed) if it was reversed before.
+const reversePayment = async (
+  id: string,
+  reversedBy: string,
+  reason: string
+) => {
+  const payment = await Payment.findByPk(id);
+  if (!payment) return null;
+  if (payment.is_reversed) return { payment, alreadyReversed: true };
+
+  await payment.update({
+    is_reversed: true,
+    reversed_at: new Date(),
+    reversed_by: reversedBy,
+    reversal_reason: reason,
+    updated_at: new Date(),
+  });
+
+  return { payment: await getPaymentById(id), alreadyReversed: false };
 };
 
 const getPaymentByMpesaCode = async (payment_code: string) => {
@@ -121,6 +167,7 @@ const getDailyRevenue = async (
       [fn("EXTRACT", literal("DAY FROM created_at")), "day"],
     ],
     where: {
+      ...NOT_REVERSED,
       created_at: {
         [Op.between]: [startDate, endDate],
       },
@@ -160,6 +207,7 @@ const getMonthlyRevenue = async (year: number): Promise<RevenueDataPoint[]> => {
       [fn("TO_CHAR", col("created_at"), "YYYY-MM"), "date"],
     ],
     where: {
+      ...NOT_REVERSED,
       created_at: {
         [Op.between]: [startDate, endDate],
       },
@@ -217,6 +265,7 @@ const getYearlyRevenue = async (
       [fn("SUM", col("amount")), "revenue"],
     ],
     where: {
+      ...NOT_REVERSED,
       created_at: {
         [Op.between]: [startDate, endDate],
       },
@@ -243,7 +292,10 @@ const getYearlyRevenue = async (
 // Esperanza's total share to date: the split applies to payments from 2025 onwards
 const getEsperanzaTotalToDate = async (): Promise<number> => {
   const total = await Payment.sum("amount", {
-    where: { created_at: { [Op.gte]: new Date(2025, 0, 1, 0, 0, 0, 0) } },
+    where: {
+      ...NOT_REVERSED,
+      created_at: { [Op.gte]: new Date(2025, 0, 1, 0, 0, 0, 0) },
+    },
   });
   return calculateRevenueSplit(Number(total) || 0).esperanza;
 };
@@ -251,6 +303,8 @@ const getEsperanzaTotalToDate = async (): Promise<number> => {
 export = {
   create,
   getAllPayments,
+  getPaymentById,
+  reversePayment,
   getPaymentByMpesaCode,
   getPaymentByMeterNumberAndCode,
   getDailyRevenue,

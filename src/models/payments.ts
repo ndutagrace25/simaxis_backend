@@ -13,6 +13,10 @@ export interface PaymentAttributes {
   phone_number?: string;
   meter_number?: string;
   generated_manually?: string;
+  is_reversed?: boolean;
+  reversed_at?: Date | null;
+  reversed_by?: string | null;
+  reversal_reason?: string | null;
 }
 
 export class Payments
@@ -29,6 +33,10 @@ export class Payments
   public meter_number?: string;
   public phone_number?: string;
   public generated_manually?: string;
+  public is_reversed?: boolean;
+  public reversed_at?: Date | null;
+  public reversed_by?: string | null;
+  public reversal_reason?: string | null;
   public created_at?: Date;
   public updated_at?: Date;
 }
@@ -82,6 +90,26 @@ export const PaymentFactory = (sequelize: Sequelize) => {
       },
       payment_code: {
         type: DataTypes.STRING,
+      },
+      is_reversed: {
+        type: DataTypes.BOOLEAN,
+        allowNull: false,
+        defaultValue: false,
+      },
+      reversed_at: {
+        type: DataTypes.DATE,
+      },
+      reversed_by: {
+        type: DataTypes.UUID,
+        references: {
+          model: "users",
+          key: "id",
+        },
+        onUpdate: "CASCADE",
+        onDelete: "SET NULL",
+      },
+      reversal_reason: {
+        type: DataTypes.TEXT,
       },
       created_at: {
         type: DataTypes.DATE,
