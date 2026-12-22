@@ -8,6 +8,7 @@ import meter from "./meter";
 import meter_tokens from "./meter_tokens";
 import meter_types from "./meter_types";
 import payments from "./payments";
+import predictions from "./predictions";
 import sms_logs from "./sms_logs";
 import tenant from "./tenant";
 import user from "./user";
@@ -26,6 +27,7 @@ export {
   meter_tokens,
   meter_types,
   payments,
+  predictions,
   price_categories,
   sms_logs,
   tenant,

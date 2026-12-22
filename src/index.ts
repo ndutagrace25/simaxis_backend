@@ -55,6 +55,7 @@ import {
   meter_tokens,
   meter_types,
   payments,
+  predictions,
   price_categories,
   sms_logs,
   tenant,
@@ -72,6 +73,7 @@ app.use("/landlord", landlord);
 app.use("/meter", meter);
 app.use("/meter_types", meter_types);
 app.use("/payments", payments);
+app.use("/predictions", predictions);
 app.use("/price-categories", price_categories);
 app.use("/sms-logs", sms_logs);
 app.use("/tenant", tenant);
