@@ -107,6 +107,14 @@ const create = async (paymentDetails: {
   return meter;
 };
 
+// True when an insert failed because this M-Pesa code is already recorded
+// (unique index payments_payment_code_unique_active). Safaricom can deliver
+// the same callback twice at once; the second copy must not vend a token.
+const isDuplicatePaymentCode = (error: any) =>
+  error?.name === "SequelizeUniqueConstraintError" ||
+  error?.original?.code === "23505" ||
+  error?.parent?.code === "23505";
+
 const getPaymentById = async (id: string) =>
   Payment.findByPk(id, { include: [reverserInclude] });
 
@@ -306,6 +314,7 @@ export = {
   getPaymentById,
   reversePayment,
   getPaymentByMpesaCode,
+  isDuplicatePaymentCode,
   getPaymentByMeterNumberAndCode,
   getDailyRevenue,
   getMonthlyRevenue,

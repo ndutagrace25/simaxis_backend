@@ -220,7 +220,22 @@ const paymentCallback = async (req: Request, res: Response) => {
 
       if (!paymentCodeExists?.payment_code) {
         console.log(paymentCodeExists?.payment_code, "getting here");
-        paymentSaved = await paymentsQueries.create(data);
+        try {
+          paymentSaved = await paymentsQueries.create(data);
+        } catch (error: any) {
+          // A second copy of the same callback lost the race: the first
+          // copy is already vending, so don't issue another token.
+          if (paymentsQueries.isDuplicatePaymentCode(error)) {
+            console.log(
+              `[STK] ${JSON.stringify({ step: "duplicate_callback_skipped", payment_code: mpesaCode?.Value })}`
+            );
+            return res.status(httpStatus.OK).json({
+              statusCode: httpStatus.OK,
+              message: "Payment already recorded",
+            });
+          }
+          throw error;
+        }
         stronToken = await axios.post(`${stron_config.baseUrl}/VendingMeter`, {
           CompanyName: stron_config.CompanyName,
           UserName: stron_config.UserName,
@@ -496,7 +511,20 @@ const mpesaConfirmation = async (req: Request, res: Response) => {
 
           // save payment
           stage = "save_payment";
-          const savedPayment = await paymentsQueries.create(data);
+          let savedPayment: any;
+          try {
+            savedPayment = await paymentsQueries.create(data);
+          } catch (error: any) {
+            // Same TransID delivered twice at once: the first copy vends.
+            if (paymentsQueries.isDuplicatePaymentCode(error)) {
+              c2bLog("skipped_duplicate", transId, { race: true });
+              return res.status(httpStatus.OK).json({
+                ResultCode: "C2B00016",
+                ResultDesc: "Rejected",
+              });
+            }
+            throw error;
+          }
           c2bLog("payment_saved", transId, {
             payment_id: savedPayment?.id ?? data.id,
             amount: data.amount,
@@ -772,7 +800,17 @@ const manualPayment = async (req: Request, res: Response) => {
     );
 
     if (!paymentCodeExists?.payment_code) {
-      paymentSaved = await paymentsQueries.create(data);
+      try {
+        paymentSaved = await paymentsQueries.create(data);
+      } catch (error: any) {
+        if (paymentsQueries.isDuplicatePaymentCode(error)) {
+          return res.status(httpStatus.BAD_REQUEST).json({
+            statusCode: httpStatus.BAD_REQUEST,
+            message: "Payment already exists",
+          });
+        }
+        throw error;
+      }
 
       stronToken = await axios.post(`${stron_config.baseUrl}/VendingMeter`, {
         CompanyName: stron_config.CompanyName,
