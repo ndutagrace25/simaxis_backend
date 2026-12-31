@@ -13,7 +13,16 @@ const router: Router = express.Router();
 
 router.get("/", verifyToken, payments.getAllPayments);
 
-router.get("/revenue", verifyToken, payments.getRevenueData);
+// Total revenue and Esperanza's balance: Super Admins only
+router.get(
+  "/revenue",
+  verifyToken,
+  requireRoleWithMessage(
+    ["Super Admin"],
+    "You are not authorized to view revenue reports"
+  ),
+  payments.getRevenueData
+);
 
 // Mark a payment as reversed (Super Admins only).
 router.patch(
