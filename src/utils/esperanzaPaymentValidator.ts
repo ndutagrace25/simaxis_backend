@@ -25,3 +25,17 @@ export const saveEsperanzaPayment: ValidationChain[] = [
     .withMessage("Reference must be text")
     .trim(),
 ];
+
+export const voidEsperanzaPayment: ValidationChain[] = [
+  body("reason")
+    .isString()
+    .withMessage("Please give a reason for voiding this payment")
+    .bail()
+    .trim()
+    .isLength({ min: 5 })
+    .withMessage(
+      "Please give a reason for voiding this payment (at least 5 characters)."
+    )
+    .isLength({ max: 1000 })
+    .withMessage("The reason can't be longer than 1000 characters."),
+];

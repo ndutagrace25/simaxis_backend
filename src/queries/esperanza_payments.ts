@@ -1,13 +1,22 @@
 import { Op } from "sequelize";
 import { Customer, EsperanzaPayment, User } from "../models";
+import { roundMoney } from "../utils/money";
+import { nairobiDateStart } from "../utils/nairobiTime";
 
-const userInclude = (as: "creator" | "updater") => ({
+const userInclude = (as: "creator" | "updater" | "voider") => ({
   model: User,
   as,
   attributes: ["id", "username"],
   include: [{ model: Customer, attributes: ["first_name", "last_name"] }],
 });
-const withUsers = [userInclude("creator"), userInclude("updater")];
+const withUsers = [
+  userInclude("creator"),
+  userInclude("updater"),
+  userInclude("voider"),
+];
+
+// Voided payments are kept for the record but never count as paid.
+const NOT_VOIDED = { is_voided: false };
 
 interface EsperanzaPaymentFilters {
   searchTerm?: string;
@@ -39,11 +48,11 @@ const getAll = async ({
     const paymentDateFilter: Record<symbol, Date> = {};
 
     if (startDate) {
-      paymentDateFilter[Op.gte] = new Date(`${startDate}T00:00:00.000Z`);
+      paymentDateFilter[Op.gte] = nairobiDateStart(startDate);
     }
 
     if (endDate) {
-      paymentDateFilter[Op.lte] = new Date(`${endDate}T23:59:59.999Z`);
+      paymentDateFilter[Op.lt] = nairobiDateStart(endDate, 1);
     }
 
     where.payment_date = paymentDateFilter;
@@ -54,15 +63,21 @@ const getAll = async ({
     where,
     include: withUsers,
     distinct: true,
-    order: [["payment_date", "DESC"]],
+    // id breaks ties, so pages never repeat or skip same-day payments
+    order: [
+      ["payment_date", "DESC"],
+      ["id", "ASC"],
+    ],
     ...(exportAll ? {} : { limit, offset }),
   });
 };
 
-// Sum of all payments made to Esperanza to date
+// Sum of all payments made to Esperanza to date, leaving out voided ones
 const getTotalPaid = async (): Promise<number> => {
-  const total = await EsperanzaPayment.sum("amount");
-  return Number(total) || 0;
+  const total = await EsperanzaPayment.sum("amount", {
+    where: NOT_VOIDED,
+  });
+  return roundMoney(total);
 };
 
 const getById = async (id: string) => {
@@ -80,6 +95,8 @@ const create = async (details: {
   return EsperanzaPayment.create(details);
 };
 
+// Returns null if the payment doesn't exist, or the unchanged payment (with
+// isVoided) if it was voided: voided payments can't be edited.
 const update = async (
   id: string,
   details: {
@@ -90,13 +107,35 @@ const update = async (
     updated_by?: string;
   }
 ) => {
-  const payment = await EsperanzaPayment.findByPk(id);
+  // The is_voided condition is part of the update itself, so a payment voided
+  // at the same moment can't be edited.
+  const [updated] = await EsperanzaPayment.update(
+    { ...details, updated_at: new Date() },
+    { where: { id, ...NOT_VOIDED } }
+  );
+  const payment = await getById(id);
   if (!payment) return null;
-  return payment.update({ ...details, updated_at: new Date() });
+  return { payment, isVoided: updated === 0 };
 };
 
-const remove = async (id: string) => {
-  return EsperanzaPayment.destroy({ where: { id } });
+// Voids a payment. Returns null if it doesn't exist, or the unchanged payment
+// (with alreadyVoided) if it was voided before.
+const voidPayment = async (id: string, voidedBy: string, reason: string) => {
+  const now = new Date();
+  const [updated] = await EsperanzaPayment.update(
+    {
+      is_voided: true,
+      voided_at: now,
+      voided_by: voidedBy,
+      void_reason: reason,
+      updated_at: now,
+      updated_by: voidedBy,
+    },
+    { where: { id, ...NOT_VOIDED } }
+  );
+  const payment = await getById(id);
+  if (!payment) return null;
+  return { payment, alreadyVoided: updated === 0 };
 };
 
 export = {
@@ -105,5 +144,5 @@ export = {
   getById,
   create,
   update,
-  remove,
+  voidPayment,
 };

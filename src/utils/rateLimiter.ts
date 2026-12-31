@@ -43,4 +43,22 @@ const publicStkStatusLimiter = rateLimit({
   },
 });
 
-export { publicTokenLookupLimiter, publicStkPushLimiter, publicStkStatusLimiter };
+// Partner servers (e.g. Esperanza) reading their own figures. Runs before the
+// API key check, so it also slows down anyone guessing keys.
+const partnerApiLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 60,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: {
+    statusCode: 429,
+    message: "Too many requests. Please try again in a minute.",
+  },
+});
+
+export {
+  partnerApiLimiter,
+  publicTokenLookupLimiter,
+  publicStkPushLimiter,
+  publicStkStatusLimiter,
+};

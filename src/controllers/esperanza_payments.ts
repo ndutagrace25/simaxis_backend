@@ -2,6 +2,7 @@ import httpStatus from "http-status";
 import { Request, Response } from "express";
 import { validationResult } from "express-validator";
 import esperanzaPaymentsQueries from "../queries/esperanza_payments";
+import { roundMoney } from "../utils/money";
 
 const displayName = (user: any): string | null => {
   if (!user) return null;
@@ -12,13 +13,16 @@ const displayName = (user: any): string | null => {
   return fullName || user.username || null;
 };
 
-// flatten the creator/updater includes into created_by_name / updated_by_name
+// flatten the user includes into created_by_name / updated_by_name /
+// voided_by_name
 const serializePayment = (payment: any) => {
-  const { creator, updater, ...data } = payment.toJSON();
+  const { creator, updater, voider, ...data } = payment.toJSON();
   return {
     ...data,
+    amount: roundMoney(data.amount),
     created_by_name: displayName(creator),
     updated_by_name: displayName(updater),
+    voided_by_name: displayName(voider),
   };
 };
 
@@ -86,6 +90,10 @@ const exportEsperanzaPayments = async (req: Request, res: Response) => {
       "Created By",
       "Updated At",
       "Updated By",
+      "Status",
+      "Voided At",
+      "Voided By",
+      "Void Reason",
     ];
     const lines = rows.map((payment: any) => {
       const row = serializePayment(payment);
@@ -98,6 +106,10 @@ const exportEsperanzaPayments = async (req: Request, res: Response) => {
         row.created_by_name,
         row.updated_at,
         row.updated_by_name,
+        row.is_voided ? "Voided" : "Paid",
+        row.voided_at,
+        row.voided_by_name,
+        row.void_reason,
       ]
         .map(csvCell)
         .join(",");
@@ -165,7 +177,7 @@ const createEsperanzaPayment = async (req: any, res: Response) => {
 
     return res.status(httpStatus.CREATED).json({
       statusCode: httpStatus.CREATED,
-      payment,
+      payment: serializePayment(payment),
       message: "Payment saved successfully",
     });
   } catch (error: any) {
@@ -189,7 +201,7 @@ const updateEsperanzaPayment = async (req: any, res: Response) => {
   const { payment_date, amount, payment_mode, reference } = req.body;
 
   try {
-    const payment = await esperanzaPaymentsQueries.update(req.params.id, {
+    const result = await esperanzaPaymentsQueries.update(req.params.id, {
       payment_date,
       amount,
       payment_mode,
@@ -197,16 +209,22 @@ const updateEsperanzaPayment = async (req: any, res: Response) => {
       updated_by: req.currentUser?.id,
     });
 
-    if (!payment) {
+    if (!result) {
       return res.status(httpStatus.NOT_FOUND).json({
         statusCode: httpStatus.NOT_FOUND,
         message: "Payment not found",
       });
     }
+    if (result.isVoided) {
+      return res.status(httpStatus.CONFLICT).json({
+        statusCode: httpStatus.CONFLICT,
+        message: "This payment was voided and can't be edited.",
+      });
+    }
 
     return res.status(httpStatus.OK).json({
       statusCode: httpStatus.OK,
-      payment,
+      payment: serializePayment(result.payment),
       message: "Payment updated successfully",
     });
   } catch (error: any) {
@@ -217,20 +235,42 @@ const updateEsperanzaPayment = async (req: any, res: Response) => {
   }
 };
 
-const deleteEsperanzaPayment = async (req: Request, res: Response) => {
-  try {
-    const deleted = await esperanzaPaymentsQueries.remove(req.params.id);
+// Voids a payment so it no longer counts as paid. Payments are never deleted:
+// the record stays, with who voided it, when and why.
+const voidEsperanzaPayment = async (req: any, res: Response) => {
+  const errors: any = validationResult(req);
 
-    if (!deleted) {
+  if (!errors.isEmpty()) {
+    return res.status(httpStatus.BAD_REQUEST).json({
+      statusCode: httpStatus.BAD_REQUEST,
+      message: errors.errors[0]?.msg,
+    });
+  }
+
+  try {
+    const result = await esperanzaPaymentsQueries.voidPayment(
+      req.params.id,
+      req.currentUser.id,
+      req.body.reason
+    );
+
+    if (!result) {
       return res.status(httpStatus.NOT_FOUND).json({
         statusCode: httpStatus.NOT_FOUND,
         message: "Payment not found",
       });
     }
+    if (result.alreadyVoided) {
+      return res.status(httpStatus.CONFLICT).json({
+        statusCode: httpStatus.CONFLICT,
+        message: "This payment has already been voided.",
+      });
+    }
 
     return res.status(httpStatus.OK).json({
       statusCode: httpStatus.OK,
-      message: "Payment deleted successfully",
+      payment: serializePayment(result.payment),
+      message: "Payment voided successfully",
     });
   } catch (error: any) {
     return res.status(httpStatus.BAD_REQUEST).json({
@@ -246,5 +286,5 @@ export = {
   getEsperanzaPayment,
   createEsperanzaPayment,
   updateEsperanzaPayment,
-  deleteEsperanzaPayment,
+  voidEsperanzaPayment,
 };

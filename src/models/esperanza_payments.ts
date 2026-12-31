@@ -10,6 +10,10 @@ export interface EsperanzaPaymentAttributes {
   created_by?: string;
   updated_at?: Date;
   updated_by?: string;
+  is_voided?: boolean;
+  voided_at?: Date | null;
+  voided_by?: string | null;
+  void_reason?: string | null;
 }
 
 export class EsperanzaPayment
@@ -25,6 +29,10 @@ export class EsperanzaPayment
   public created_by?: string;
   public updated_at?: Date;
   public updated_by?: string;
+  public is_voided?: boolean;
+  public voided_at?: Date | null;
+  public voided_by?: string | null;
+  public void_reason?: string | null;
 }
 
 export const EsperanzaPaymentFactory = (sequelize: Sequelize) => {
@@ -75,6 +83,26 @@ export const EsperanzaPaymentFactory = (sequelize: Sequelize) => {
         },
         onUpdate: "CASCADE",
         onDelete: "SET NULL",
+      },
+      is_voided: {
+        type: DataTypes.BOOLEAN,
+        allowNull: false,
+        defaultValue: false,
+      },
+      voided_at: {
+        type: DataTypes.DATE,
+      },
+      voided_by: {
+        type: DataTypes.UUID,
+        references: {
+          model: "users",
+          key: "id",
+        },
+        onUpdate: "CASCADE",
+        onDelete: "SET NULL",
+      },
+      void_reason: {
+        type: DataTypes.TEXT,
       },
     },
     {

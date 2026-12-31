@@ -73,6 +73,7 @@ Tenant.belongsTo(User, { foreignKey: "user_id" });
 // ESPERANZA PAYMENTS AND USERS
 EsperanzaPayment.belongsTo(User, { foreignKey: "created_by", as: "creator" });
 EsperanzaPayment.belongsTo(User, { foreignKey: "updated_by", as: "updater" });
+EsperanzaPayment.belongsTo(User, { foreignKey: "voided_by", as: "voider" });
 // PAYMENTS AND THE USER WHO REVERSED THEM
 Payment.belongsTo(User, { foreignKey: "reversed_by", as: "reverser" });
 

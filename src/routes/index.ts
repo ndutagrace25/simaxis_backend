@@ -7,6 +7,7 @@ import landlord from "./landlords";
 import meter from "./meter";
 import meter_tokens from "./meter_tokens";
 import meter_types from "./meter_types";
+import partner_esperanza from "./partner_esperanza";
 import payments from "./payments";
 import predictions from "./predictions";
 import sms_logs from "./sms_logs";
@@ -26,6 +27,7 @@ export {
   meter,
   meter_tokens,
   meter_types,
+  partner_esperanza,
   payments,
   predictions,
   price_categories,

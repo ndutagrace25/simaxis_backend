@@ -1,5 +1,11 @@
 import { Customer, Payment, User } from "../models";
 import { Op, fn, col, literal } from "sequelize";
+import { roundMoney } from "../utils/money";
+import {
+  nairobiDateStart,
+  nairobiDayStart,
+  nairobiYearMonth,
+} from "../utils/nairobiTime";
 
 interface PaymentFilters {
   searchTerm?: string;
@@ -32,13 +38,17 @@ interface RevenueDataPoint {
   esperanza: number;
 }
 
-// Helper function to calculate revenue split
+// Helper function to calculate revenue split, rounded to cents
 const calculateRevenueSplit = (totalRevenue: number) => {
   const kplc = totalRevenue * 0.9; // 90%
   const remaining = totalRevenue * 0.1; // 10%
   const siMaxis = remaining * 0.85; // 85% of 10%
   const esperanza = remaining * 0.15; // 15% of 10%
-  return { kplc, siMaxis, esperanza };
+  return {
+    kplc: roundMoney(kplc),
+    siMaxis: roundMoney(siMaxis),
+    esperanza: roundMoney(esperanza),
+  };
 };
 
 const getAllPayments = async ({
@@ -165,8 +175,9 @@ const getDailyRevenue = async (
   month: number
 ): Promise<RevenueDataPoint[]> => {
   // Month is 1-based (1 = January, 12 = December)
-  const startDate = new Date(year, month - 1, 1, 0, 0, 0, 0); // Start of first day
-  const endDate = new Date(year, month, 0, 23, 59, 59, 999); // End of last day of the month
+  // The database session also runs in Kenya time, so days group the same way.
+  const startDate = nairobiDayStart(year, month);
+  const endDate = nairobiDayStart(year, month + 1); // exclusive
 
   const dailyRevenue = await Payment.findAll({
     attributes: [
@@ -177,7 +188,8 @@ const getDailyRevenue = async (
     where: {
       ...NOT_REVERSED,
       created_at: {
-        [Op.between]: [startDate, endDate],
+        [Op.gte]: startDate,
+        [Op.lt]: endDate,
       },
     },
     group: [
@@ -189,8 +201,8 @@ const getDailyRevenue = async (
   });
 
   return dailyRevenue.map((item: any) => {
-    const totalRev = parseFloat(item.revenue) || 0;
-    const dataYear = new Date(item.date).getFullYear();
+    const totalRev = roundMoney(item.revenue);
+    const dataYear = parseInt(String(item.date).substring(0, 4));
     const split = dataYear >= 2025 ? calculateRevenueSplit(totalRev) : { kplc: 0, siMaxis: 0, esperanza: 0 };
     return {
       period: item.day.toString(),
@@ -205,8 +217,8 @@ const getDailyRevenue = async (
 
 // Get monthly revenue for a specific year
 const getMonthlyRevenue = async (year: number): Promise<RevenueDataPoint[]> => {
-  const startDate = new Date(year, 0, 1, 0, 0, 0, 0); // Start of January 1st
-  const endDate = new Date(year, 11, 31, 23, 59, 59, 999); // End of December 31st
+  const startDate = nairobiDayStart(year);
+  const endDate = nairobiDayStart(year + 1); // exclusive
 
   const monthlyRevenue = await Payment.findAll({
     attributes: [
@@ -217,7 +229,8 @@ const getMonthlyRevenue = async (year: number): Promise<RevenueDataPoint[]> => {
     where: {
       ...NOT_REVERSED,
       created_at: {
-        [Op.between]: [startDate, endDate],
+        [Op.gte]: startDate,
+        [Op.lt]: endDate,
       },
     },
     group: [
@@ -244,7 +257,7 @@ const getMonthlyRevenue = async (year: number): Promise<RevenueDataPoint[]> => {
   ];
 
   return monthlyRevenue.map((item: any) => {
-    const totalRev = parseFloat(item.revenue) || 0;
+    const totalRev = roundMoney(item.revenue);
     const dataYear = parseInt(item.date.substring(0, 4));
     const split = dataYear >= 2025 ? calculateRevenueSplit(totalRev) : { kplc: 0, siMaxis: 0, esperanza: 0 };
     return {
@@ -262,10 +275,10 @@ const getMonthlyRevenue = async (year: number): Promise<RevenueDataPoint[]> => {
 const getYearlyRevenue = async (
   yearsBack: number = 5
 ): Promise<RevenueDataPoint[]> => {
-  const currentYear = new Date().getFullYear();
+  const currentYear = nairobiYearMonth().year;
   const startYear = currentYear - yearsBack + 1;
-  const startDate = new Date(startYear, 0, 1, 0, 0, 0, 0); // Start of first year
-  const endDate = new Date(currentYear, 11, 31, 23, 59, 59, 999); // End of current year
+  const startDate = nairobiDayStart(startYear);
+  const endDate = nairobiDayStart(currentYear + 1); // exclusive
 
   const yearlyRevenue = await Payment.findAll({
     attributes: [
@@ -275,7 +288,8 @@ const getYearlyRevenue = async (
     where: {
       ...NOT_REVERSED,
       created_at: {
-        [Op.between]: [startDate, endDate],
+        [Op.gte]: startDate,
+        [Op.lt]: endDate,
       },
     },
     group: [fn("EXTRACT", literal("YEAR FROM created_at"))],
@@ -284,7 +298,7 @@ const getYearlyRevenue = async (
   });
 
   return yearlyRevenue.map((item: any) => {
-    const totalRev = parseFloat(item.revenue) || 0;
+    const totalRev = roundMoney(item.revenue);
     const split = item.year >= 2025 ? calculateRevenueSplit(totalRev) : { kplc: 0, siMaxis: 0, esperanza: 0 };
     return {
       period: item.year.toString(),
@@ -297,18 +311,68 @@ const getYearlyRevenue = async (
   });
 };
 
-// Esperanza's total share to date: the split applies to payments from 2025 onwards
+// Esperanza earns a share of payments from this date onwards
+const ESPERANZA_START_DATE = "2025-01-01";
+const ESPERANZA_SHARE_PERCENT = calculateRevenueSplit(100).esperanza;
+
+// Esperanza's total share to date
 const getEsperanzaTotalToDate = async (): Promise<number> => {
   const total = await Payment.sum("amount", {
     where: {
       ...NOT_REVERSED,
-      created_at: { [Op.gte]: new Date(2025, 0, 1, 0, 0, 0, 0) },
+      created_at: { [Op.gte]: nairobiDateStart(ESPERANZA_START_DATE) },
     },
   });
   return calculateRevenueSplit(Number(total) || 0).esperanza;
 };
 
+// Esperanza's share per day or month between two dates (YYYY-MM-DD, both
+// included). Periods without payments are left out. The total is worked out
+// from the whole range, so rounded periods may add up to a few cents more or
+// less than it.
+const getEsperanzaEarnings = async (
+  group: "daily" | "monthly",
+  from: string,
+  to: string
+): Promise<{ earnings: { period: string; earned: number }[]; total: number }> => {
+  const start = from > ESPERANZA_START_DATE ? from : ESPERANZA_START_DATE;
+  // The database session runs in Kenya time
+  const period = fn(
+    "TO_CHAR",
+    col("created_at"),
+    group === "daily" ? "YYYY-MM-DD" : "YYYY-MM"
+  );
+  const rows: any[] = await Payment.findAll({
+    attributes: [
+      [period, "period"],
+      [fn("SUM", col("amount")), "revenue"],
+    ],
+    where: {
+      ...NOT_REVERSED,
+      created_at: {
+        [Op.gte]: nairobiDateStart(start),
+        [Op.lt]: nairobiDateStart(to, 1),
+      },
+    },
+    group: [period as any],
+    order: [[period, "ASC"]],
+    raw: true,
+  });
+
+  const revenue = rows.reduce((sum, row) => sum + (Number(row.revenue) || 0), 0);
+  return {
+    earnings: rows.map((row) => ({
+      period: row.period,
+      earned: calculateRevenueSplit(Number(row.revenue) || 0).esperanza,
+    })),
+    total: calculateRevenueSplit(revenue).esperanza,
+  };
+};
+
 export = {
+  ESPERANZA_SHARE_PERCENT,
+  ESPERANZA_START_DATE,
+  getEsperanzaEarnings,
   create,
   getAllPayments,
   getPaymentById,

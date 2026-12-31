@@ -4,6 +4,8 @@ import { v4 as uuidv4 } from "uuid";
 import customerMeterQueries from "../queries/customer_meters";
 import paymentsQueries from "../queries/payments";
 import esperanzaPaymentsQueries from "../queries/esperanza_payments";
+import { roundMoney } from "../utils/money";
+import { NAIROBI_TZ, nairobiYearMonth } from "../utils/nairobiTime";
 import tokensQueries from "../queries/meter_tokens";
 import { PaymentAttributes } from "../models/payments";
 import axios from "axios";
@@ -1066,17 +1068,17 @@ const getRevenueData = async (req: Request, res: Response) => {
   try {
     switch (filterType) {
       case "daily":
-        const year = dateObj.getFullYear();
-        const month = dateObj.getMonth() + 1; // getMonth() returns 0-based month
+        const { year, month } = nairobiYearMonth(dateObj);
         data = await paymentsQueries.getDailyRevenue(year, month);
         periodLabel = dateObj.toLocaleDateString("en-US", {
           year: "numeric",
           month: "long",
+          timeZone: NAIROBI_TZ,
         });
         break;
 
       case "monthly":
-        const selectedYear = dateObj.getFullYear();
+        const selectedYear = nairobiYearMonth(dateObj).year;
         data = await paymentsQueries.getMonthlyRevenue(selectedYear);
         periodLabel = selectedYear.toString();
         break;
@@ -1090,7 +1092,9 @@ const getRevenueData = async (req: Request, res: Response) => {
         throw new Error("Invalid filter type");
     }
 
-    const totalRevenue = data.reduce((sum, item) => sum + item.revenue, 0);
+    const totalRevenue = roundMoney(
+      data.reduce((sum, item) => sum + item.revenue, 0)
+    );
     // Esperanza figures are cumulative and not tied to the selected filter
     const [esperanzaTotalToDate, esperanzaPaidToDate] = await Promise.all([
       paymentsQueries.getEsperanzaTotalToDate(),
@@ -1101,7 +1105,9 @@ const getRevenueData = async (req: Request, res: Response) => {
       data,
       totalRevenue,
       esperanzaPaidToDate,
-      esperanzaBalanceToDate: esperanzaTotalToDate - esperanzaPaidToDate,
+      esperanzaBalanceToDate: roundMoney(
+        esperanzaTotalToDate - esperanzaPaidToDate
+      ),
       periodLabel,
     });
   } catch (error: any) {

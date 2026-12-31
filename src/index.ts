@@ -54,6 +54,7 @@ import {
   meter,
   meter_tokens,
   meter_types,
+  partner_esperanza,
   payments,
   predictions,
   price_categories,
@@ -72,6 +73,7 @@ app.use("/esperanza-payments", esperanza_payments);
 app.use("/landlord", landlord);
 app.use("/meter", meter);
 app.use("/meter_types", meter_types);
+app.use("/partner/esperanza/v1", partner_esperanza);
 app.use("/payments", payments);
 app.use("/predictions", predictions);
 app.use("/price-categories", price_categories);
